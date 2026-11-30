@@ -1766,7 +1766,9 @@ def confirm_vision_items(client, items: list[dict]) -> list[dict]:
         try:
             res = extract_json_array(gemini_text(client, [prompt, part]))
         except Exception:
-            return []
+            # Gemini limiti bitib: təsdiq mümkün deyil. İlk oxuması öz daxilində uyğun olan (köhnə qiymət > yeni qiymət) məhsullar saxlanılır
+            STATS["confirm_unavailable"] = STATS.get("confirm_unavailable", 0) + len(group)
+            return [g for g in group if (safe_float(g.get("oldPrice"), 0) or 0) > (safe_float(g.get("price"), 0) or 0) > 0]
         ok_idx = set()
         for r in res:
             if isinstance(r, dict) and r.get("ok") is True and isinstance(r.get("n"), int):
