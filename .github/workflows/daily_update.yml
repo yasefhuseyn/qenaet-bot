@@ -44,8 +44,8 @@ jobs:
           # Fokus Telegram kanallarındadır; Instagram/Facebook (Apify) yalnız əllə, "use_apify" seçiləndə işləyir
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "USE_APIFY=${{ inputs.use_apify == true && '1' || '0' }}" >> "$GITHUB_ENV"
-          elif [ "${{ github.event.schedule }}" = "10 20 * * *" ] || [ "${{ github.event.schedule }}" = "10 8 * * *" ]; then
-            echo "USE_APIFY=1" >> "$GITHUB_ENV"   # gündə 2 dəfə Instagram + Facebook da oxunur
+          elif [ "${{ github.event.schedule }}" = "10 20 * * *" ]; then
+            echo "USE_APIFY=1" >> "$GITHUB_ENV"   # gündə 1 dəfə (aylıq limit üçün qənaət) Instagram + Facebook da oxunur
           else
             echo "USE_APIFY=0" >> "$GITHUB_ENV"
           fi

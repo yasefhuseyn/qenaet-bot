@@ -37,6 +37,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import html as html_lib
 from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
@@ -87,8 +88,8 @@ def env_int(name: str, default: int) -> int:
         return default
 
 
-IG_POSTS = env_int("IG_POSTS_PER_PAGE", 10)
-FB_POSTS = env_int("FB_POSTS_PER_PAGE", 12)
+IG_POSTS = env_int("IG_POSTS_PER_PAGE", 5)
+FB_POSTS = env_int("FB_POSTS_PER_PAGE", 5)
 TG_PAGES = env_int("TG_PAGES_PER_CHANNEL", 25)   # hər səhifədə ~20 paylaşım
 TG_POSTS = env_int("TG_POSTS_PER_CHANNEL", 30)
 VISION_MAX = env_int("VISION_MAX_IMAGES", 400)
@@ -1538,7 +1539,12 @@ def collect_promo_images(soup, base: str, market: str, limit: int) -> list[dict]
 
 
 # --------------------------------------------------------------------------- Apify (Instagram, Facebook)
+APIFY_BLOCKED = {"on": False}
+
+
 def apify_run(actor: str, token: str, payload: dict, label: str) -> list:
+    if APIFY_BLOCKED["on"]:
+        return []
     endpoint = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
 
     def once():
@@ -1552,6 +1558,9 @@ def apify_run(actor: str, token: str, payload: dict, label: str) -> list:
         except Exception:
             _msg = "cavab oxunmadı, uzunluq %d" % len(r.text)
         log.error("  [Apify %s xəta] HTTP %s | %s", label, r.status_code, _msg.replace(token, "<token>") if token else _msg)
+        if r.status_code in (402, 403) and "usage" in r.text.lower():
+            APIFY_BLOCKED["on"] = True
+            log.warning("  [Apify] aylıq limit bitib — qalan Apify sorğuları ötürülür, Facebook pulsuz yolla oxunacaq")
         if r.status_code in (400, 401, 402, 403):   # təkrar cəhdin mənası yoxdur (kredit/icazə problemi)
             return None
         raise RuntimeError(f"HTTP {r.status_code}")
@@ -1598,11 +1607,13 @@ def scrape_facebook_via_apify(token: str, socials: dict) -> tuple[list[dict], li
     posts = apify_run("automly~facebook-page-posts-scraper", token,
                       {"pages": fb_urls[:14], "maxPosts": FB_POSTS}, "Facebook")
     blocks, vision = [], []
+    fb_slug_market = {urlparse(l["fb"]).path.strip("/").split("/")[0].lower(): m for m, l in socials.items() if l.get("fb")}
     for post in posts:
         if not isinstance(post, dict):
             continue
         STATS["fb_posts"] += 1
-        page = post.get("pageName") or (post.get("user") or {}).get("name") or "Facebook"
+        _purl = str(post.get("pageUrl") or post.get("url") or post.get("topLevelUrl") or "").lower()
+        page = next((m for sl, m in fb_slug_market.items() if sl and ("/" + sl) in _purl), None) or post.get("pageName") or (post.get("user") or {}).get("name") or "Facebook"
         text = (post.get("text") or post.get("postText") or "").strip()
         media = post.get("media") or []
         img = ""
@@ -1613,6 +1624,35 @@ def scrape_facebook_via_apify(token: str, socials: dict) -> tuple[list[dict], li
             blocks.append({"market": page, "source": "Facebook", "text": text[:700], "imageUrl": img})
         if img:
             vision.append({"market": page, "source": "Facebook", "imageUrl": img, "caption": text[:700]})
+    return blocks, vision
+
+
+def scrape_facebook_free(socials: dict) -> tuple[list[dict], list[dict]]:
+    """Apify olmadan: Facebook-un açıq 'Page plugin' səhifəsindən son paylaşım şəkilləri (giriş tələb olunmur)."""
+    blocks, vision = [], []
+    hdr = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", "Accept-Language": "en-US,en;q=0.9"}
+    for market, links in socials.items():
+        fb = links.get("fb") or ""
+        if "facebook.com/" not in fb:
+            continue
+        try:
+            u = ("https://www.facebook.com/plugins/page.php?href=" + quote(fb, safe="") +
+                 "&tabs=timeline&width=500&height=4000&small_header=true&adapt_container_width=true&hide_cover=true&show_facepile=false")
+            r = SESSION.get(u, headers=hdr, timeout=25)
+            if r.status_code != 200:
+                continue
+            found = []
+            for m in re.finditer(r'https:[^"\' <>]*?fbcdn\.net[^"\' <>]*', r.text):
+                src = html_lib.unescape(m.group(0).replace("\\/", "/").replace("\\u0025", "%"))
+                if re.search(r"[/_]s\d{2,3}x\d{2,3}|_s\d+x|profile|safe_image|emoji|static", src) or src in found:
+                    continue
+                found.append(src)
+            for src in found[:8]:
+                STATS["fb_posts"] += 1
+                vision.append({"market": market, "source": "Facebook", "imageUrl": src, "caption": ""})
+            log.info("  [Facebook pulsuz] %s: %d şəkil", market, len(found[:8]))
+        except Exception as exc:
+            log.warning("  [Facebook pulsuz xəta] %s: %s", market, str(exc)[:100])
     return blocks, vision
 
 
@@ -2768,6 +2808,11 @@ def main():
         log.info("3. Apify ilə Instagram və Facebook paylaşımları çəkilir...")
         ig_blocks, ig_vision = scrape_instagram_via_apify(apify_token, socials)
         fb_blocks, fb_vision = scrape_facebook_via_apify(apify_token, socials)
+        if not fb_vision:
+            fb_blocks, fb_vision = scrape_facebook_free(socials)
+    elif socials:
+        log.info("3. Apify yoxdur — Facebook pulsuz plagin ilə oxunur.")
+        fb_blocks, fb_vision = scrape_facebook_free(socials)
     else:
         log.info("3. APIFY_TOKEN tapılmadı — Instagram/Facebook addımı ötürüldü.")
 
