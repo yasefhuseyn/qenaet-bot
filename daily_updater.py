@@ -429,10 +429,8 @@ def gemini_text(client, contents) -> str:
 
 
 # --------------------------------------------------------------------------- Ehtiyat AI xidmətləri (Gemini limiti bitəndə)
-# Açarı olan xidmətlər sırayla sınanır; GitHub Models və Pollinations açar tələb etmir.
+# Açarı olan xidmətlər sırayla sınanır; Pollinations açar tələb etmir (lakin tez-tez yüklü olur).
 LLM_PROVIDERS = [
-    {"name": "GitHub Models", "url": "https://models.github.ai/inference/chat/completions", "key": "GITHUB_TOKEN",
-     "models": ["openai/gpt-4o-mini", "openai/gpt-4.1-mini"], "max_images": 8},
     {"name": "Groq", "url": "https://api.groq.com/openai/v1/chat/completions", "key": "GROQ_API_KEY",
      "models": ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"], "max_images": 5},
     {"name": "OpenRouter", "url": "https://openrouter.ai/api/v1/chat/completions", "key": "OPENROUTER_API_KEY",
