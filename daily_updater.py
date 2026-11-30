@@ -494,6 +494,9 @@ def fallback_llm(contents) -> str:
                 r = requests.post(url, json=body, headers=hdr, timeout=90)
                 if r.status_code == 429 or r.status_code >= 500:
                     _llm_cool[tag] = time.time() + 120
+                    if STATS.setdefault("fb_warned", {}).get(tag) is None:
+                        STATS["fb_warned"][tag] = 1
+                        log.warning("  [Ehtiyat AI] %s limitdə/yüklü: HTTP %s %s", tag, r.status_code, r.text[:80].replace("\n", " "))
                     last = RuntimeError(f"{tag} HTTP {r.status_code}")
                     continue
                 if r.status_code in (400, 401, 403, 404, 422):
@@ -508,6 +511,9 @@ def fallback_llm(contents) -> str:
             except Exception as exc:
                 last = exc
                 _llm_cool[tag] = time.time() + 60
+                if STATS.setdefault("fb_warned", {}).get(tag) is None:
+                    STATS["fb_warned"][tag] = 1
+                    log.warning("  [Ehtiyat AI] %s xəta: %s", tag, str(exc)[:100])
     raise last or RuntimeError("heç bir ehtiyat AI əlçatan deyil")
 
 
@@ -2419,10 +2425,13 @@ def audit_products(client, products: list[dict]) -> list[dict]:
         (removed if why else kept).append((p, why) if why else p)
     kept_list = [x for x in kept]
     removed_list = list(removed)
+    todo = [x for x in kept_list if not x.get("auditOk")]
+    log.info("  [Yekun yoxlama] AI yoxlaması: %d məhsul (əvvəl təsdiqlənmiş: %d)", len(todo), len(kept_list) - len(todo))
     bad_ai, fixed = 0, 0
     BATCH = 40
-    for i in range(0, len(kept_list), BATCH):
-        chunk = kept_list[i:i + BATCH]
+    BATCH = 30
+    for i in range(0, len(todo), BATCH):
+        chunk = todo[i:i + BATCH]
         listing = "\n".join(f"{n + 1}. [{c['market']}] {c['name']} | {c.get('unit','')} | yeni {c['price']} AZN"
                             + (f" | köhnə {c['oldPrice']} AZN" if c.get("oldPrice") else "") + f" | kateqoriya: {c.get('category','')}"
                             for n, c in enumerate(chunk))
@@ -2447,6 +2456,7 @@ def audit_products(client, products: list[dict]) -> list[dict]:
                 c["_drop"] = str(r.get("reason") or "AI: məhsul deyil/qiymət səhvdir")[:80]
                 bad_ai += 1
                 continue
+            c["auditOk"] = True
             fn = clean_text(r.get("fixName"), 95)
             if fn and fn.lower() != str(c["name"]).lower() and len(fn) >= 4:
                 c["name"] = fn
@@ -2657,6 +2667,7 @@ def build_products(raw_items: list[dict], prev_items: list[dict], image_cache: d
             "endDate": e["endDate"], "startDate": e.get("startDate", ""), "svgType": pick_svg_type(e["category"], e["name"]),
             "iconBg": "from-emerald-50 to-teal-100 dark:from-emerald-950/60 dark:to-teal-900/40",
             "seenDate": (prev or {}).get("seenDate") or e.get("seenDate") or today,
+            "auditOk": bool(prev and prev.get("auditOk") and prev.get("name") == e["name"] and safe_float(prev.get("price")) == e["price"]),
             "addedAt": (prev or {}).get("addedAt") or datetime.now(timezone(timedelta(hours=4))).strftime("%Y-%m-%dT%H:%M:%S"),
             "aiMatch": match, "comparisons": comps, "history30": hist, "histKey": hk, "histDate": today,
         })
