@@ -2490,6 +2490,7 @@ def build_products(raw_items: list[dict], prev_items: list[dict], image_cache: d
             "endDate": e["endDate"], "startDate": e.get("startDate", ""), "svgType": pick_svg_type(e["category"], e["name"]),
             "iconBg": "from-emerald-50 to-teal-100 dark:from-emerald-950/60 dark:to-teal-900/40",
             "seenDate": (prev or {}).get("seenDate") or e.get("seenDate") or today,
+            "addedAt": (prev or {}).get("addedAt") or datetime.now(timezone(timedelta(hours=4))).strftime("%Y-%m-%dT%H:%M:%S"),
             "aiMatch": match, "comparisons": comps, "history30": hist, "histKey": hk, "histDate": today,
         })
 
