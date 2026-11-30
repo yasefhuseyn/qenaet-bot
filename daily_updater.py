@@ -503,7 +503,10 @@ def fallback_llm(contents) -> str:
                     _llm_dead.add(tag)
                     log.warning("  [Ehtiyat AI] %s atıldı: HTTP %s %s", tag, r.status_code, r.text[:90].replace("\n", " "))
                     continue
-                txt = (((r.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+                try:
+                    txt = (((r.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+                except Exception:
+                    raise RuntimeError(f"HTTP {r.status_code}, JSON deyil: {r.text[:120]!r}")
                 if txt.strip():
                     STATS["fallback_calls"] = STATS.get("fallback_calls", 0) + 1
                     STATS.setdefault("fallback_by", {})[prov["name"]] = STATS.get("fallback_by", {}).get(prov["name"], 0) + 1

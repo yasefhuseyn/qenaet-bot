@@ -1,0 +1,25 @@
+name: llmtest
+on: workflow_dispatch
+permissions:
+  contents: read
+  models: read
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - run: pip install -r requirements.txt
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import daily_updater as d, requests, os
+          r = requests.post("https://models.github.ai/inference/chat/completions", headers={"Authorization": "Bearer "+os.environ["GITHUB_TOKEN"], "Content-Type":"application/json"}, json={"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"Return JSON [1,2]"}]}, timeout=60)
+          print("GHM", r.status_code, r.text[:300])
+          r = requests.post("https://models.inference.ai.azure.com/chat/completions", headers={"Authorization": "Bearer "+os.environ["GITHUB_TOKEN"], "Content-Type":"application/json"}, json={"model":"gpt-4o-mini","messages":[{"role":"user","content":"Return JSON [1,2]"}]}, timeout=60)
+          print("AZ", r.status_code, r.text[:300])
+          r = requests.post("https://text.pollinations.ai/openai", json={"model":"openai","messages":[{"role":"user","content":"Return JSON [1,2]"}]}, timeout=60)
+          print("POLL", r.status_code, r.text[:200])
+          PY
