@@ -363,7 +363,7 @@ def gemini_text(client, contents) -> str:
     """Gemini-yə sorğu: işləməyən modeli atır, yüklənmiş modeli gözlədir, növbəti modelə keçir."""
     global _last_gemini_call
     if time.time() - _RUN_START > GEMINI_DEADLINE_SEC:
-        raise RuntimeError("Gemini vaxt limiti keçdi")
+        return fallback_llm(contents)
     config = None
     if types is not None:
         try:
@@ -422,7 +422,93 @@ def gemini_text(client, contents) -> str:
             break
         time.sleep(min(max(cooling) - time.time(), 60) + 1)
     STATS["gemini_errors"] += 1
-    raise last_err or RuntimeError("Gemini cavab vermədi (bütün modellər əlçatmazdır)")
+    try:
+        return fallback_llm(contents)
+    except Exception as fb_exc:
+        raise last_err or fb_exc or RuntimeError("Gemini cavab vermədi (bütün modellər əlçatmazdır)")
+
+
+# --------------------------------------------------------------------------- Ehtiyat AI xidmətləri (Gemini limiti bitəndə)
+# Açarı olan xidmətlər sırayla sınanır; GitHub Models və Pollinations açar tələb etmir.
+LLM_PROVIDERS = [
+    {"name": "GitHub Models", "url": "https://models.github.ai/inference/chat/completions", "key": "GITHUB_TOKEN",
+     "models": ["openai/gpt-4o-mini", "openai/gpt-4.1-mini"], "max_images": 8},
+    {"name": "Groq", "url": "https://api.groq.com/openai/v1/chat/completions", "key": "GROQ_API_KEY",
+     "models": ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"], "max_images": 5},
+    {"name": "OpenRouter", "url": "https://openrouter.ai/api/v1/chat/completions", "key": "OPENROUTER_API_KEY",
+     "models": ["qwen/qwen2.5-vl-72b-instruct:free", "meta-llama/llama-4-maverick:free", "google/gemma-3-27b-it:free", "mistralai/mistral-small-3.2-24b-instruct:free"], "max_images": 8},
+    {"name": "Mistral", "url": "https://api.mistral.ai/v1/chat/completions", "key": "MISTRAL_API_KEY",
+     "models": ["pixtral-12b-2409", "mistral-small-latest"], "max_images": 8},
+    {"name": "Cloudflare", "url": "", "key": "CLOUDFLARE_API_TOKEN",
+     "models": ["@cf/meta/llama-3.2-11b-vision-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct"], "max_images": 1},
+    {"name": "Pollinations", "url": "https://text.pollinations.ai/openai", "key": "",
+     "models": ["openai", "openai-large"], "max_images": 4},
+]
+_llm_dead: set = set()
+_llm_cool: dict = {}
+
+
+def _contents_to_openai(contents):
+    """Gemini formatındakı siyahını (mətn + şəkil hissələri) OpenAI formatına çevirir."""
+    import base64
+    parts, n_img = [], 0
+    for c in (contents if isinstance(contents, list) else [contents]):
+        if isinstance(c, str):
+            parts.append({"type": "text", "text": c})
+            continue
+        data = getattr(getattr(c, "inline_data", None), "data", None)
+        mime = getattr(getattr(c, "inline_data", None), "mime_type", None) or "image/jpeg"
+        if data:
+            n_img += 1
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}})
+    return parts, n_img
+
+
+def fallback_llm(contents) -> str:
+    """Gemini işləmədikdə digər pulsuz AI-lar sırayla sınanır. Cavab YALNIZ JSON olmalıdır."""
+    parts, n_img = _contents_to_openai(contents)
+    if not parts:
+        raise RuntimeError("boş sorğu")
+    last = None
+    for prov in LLM_PROVIDERS:
+        key = os.environ.get(prov["key"], "").strip() if prov["key"] else ""
+        if prov["key"] and not key:
+            continue
+        if n_img > prov["max_images"]:
+            continue
+        url = prov["url"]
+        if prov["name"] == "Cloudflare":
+            acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+            if not acc:
+                continue
+            url = f"https://api.cloudflare.com/client/v4/accounts/{acc}/ai/v1/chat/completions"
+        for model in prov["models"]:
+            tag = f"{prov['name']}:{model}"
+            if tag in _llm_dead or _llm_cool.get(tag, 0) > time.time():
+                continue
+            try:
+                hdr = {"Content-Type": "application/json"}
+                if key:
+                    hdr["Authorization"] = f"Bearer {key}"
+                body = {"model": model, "messages": [{"role": "user", "content": parts}], "temperature": 0.1, "max_tokens": 4000}
+                r = requests.post(url, json=body, headers=hdr, timeout=90)
+                if r.status_code == 429 or r.status_code >= 500:
+                    _llm_cool[tag] = time.time() + 120
+                    last = RuntimeError(f"{tag} HTTP {r.status_code}")
+                    continue
+                if r.status_code in (400, 401, 403, 404, 422):
+                    _llm_dead.add(tag)
+                    log.warning("  [Ehtiyat AI] %s atıldı: HTTP %s %s", tag, r.status_code, r.text[:90].replace("\n", " "))
+                    continue
+                txt = (((r.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+                if txt.strip():
+                    STATS["fallback_calls"] = STATS.get("fallback_calls", 0) + 1
+                    STATS.setdefault("fallback_by", {})[prov["name"]] = STATS.get("fallback_by", {}).get(prov["name"], 0) + 1
+                    return txt
+            except Exception as exc:
+                last = exc
+                _llm_cool[tag] = time.time() + 60
+    raise last or RuntimeError("heç bir ehtiyat AI əlçatan deyil")
 
 
 # --------------------------------------------------------------------------- şəkillər
@@ -2301,6 +2387,87 @@ def bazar_regular_lookup(name: str):
     return None
 
 
+# --------------------------------------------------------------------------- Yekun yoxlama (bütün məhsullar, köhnələr də)
+_BAD_NAME = re.compile(r"lotere|kampaniya|endirim günləri|aksiya günü|hədiyyə kart|hediyye kart|kataloq|jurnal|bonus kart|obaplus|oba plus|"
+                       r"tətbiq|yüklə|abunə|sifariş üçün|çatdırılma|filial|ünvan|iş saatı|vakansiya|müsabiqə|qazan|\bsms\b|www\.|http", re.I)
+
+
+def rule_audit(p: dict) -> str:
+    """Məhsulun açıq-aşkar səhv olduğunu göstərən qaydalar; səbəbi qaytarır, düzgündürsə ''."""
+    name = str(p.get("name") or "").strip()
+    price, old = safe_float(p.get("price"), 0) or 0, safe_float(p.get("oldPrice"), 0) or 0
+    if len(name) < 4 or not re.search(r"[A-Za-zƏəİıÖöÜüĞğÇçŞş]{3}", name):
+        return "ad çox qısa/mənasız"
+    if _BAD_NAME.search(name):
+        return "məhsul adı deyil (reklam/kampaniya)"
+    if price <= 0.05 or price > 1500:
+        return "qiymət ağlabatan deyil"
+    if old and old <= price:
+        return "köhnə qiymət yeni qiymətdən böyük deyil"
+    if old and old / price > 6:
+        return "endirim 85%-dən çoxdur (oxuma səhvi ehtimalı)"
+    if not str(p.get("imageUrl") or "").startswith("https://"):
+        return "şəkil yoxdur"
+    return ""
+
+
+def audit_products(client, products: list[dict]) -> list[dict]:
+    """1) qayda yoxlaması; 2) AI ilə (Gemini, sonra ehtiyat xidmətlər) ad/qiymət/kateqoriya yoxlaması — həm yeni, həm köhnə məhsullar."""
+    kept, removed = [], []
+    for p in products:
+        why = rule_audit(p)
+        (removed if why else kept).append((p, why) if why else p)
+    kept_list = [x for x in kept]
+    removed_list = list(removed)
+    bad_ai, fixed = 0, 0
+    BATCH = 40
+    for i in range(0, len(kept_list), BATCH):
+        chunk = kept_list[i:i + BATCH]
+        listing = "\n".join(f"{n + 1}. [{c['market']}] {c['name']} | {c.get('unit','')} | yeni {c['price']} AZN"
+                            + (f" | köhnə {c['oldPrice']} AZN" if c.get("oldPrice") else "") + f" | kateqoriya: {c.get('category','')}"
+                            for n, c in enumerate(chunk))
+        prompt = (
+            "Azərbaycan supermarket endirim tətbiqi üçün məhsul siyahısını yoxla. Hər sətir üçün qərar ver:\n"
+            "- real alınan məhsuldursa (ərzaq, içki, məişət, kosmetika, uşaq, texnika və s.) ok=true;\n"
+            "- məhsul deyilsə (kampaniya, lotereya, xidmət, filial, ümumi başlıq) ok=false, reason yaz;\n"
+            "- qiymət həmin məhsul üçün Azərbaycan marketində qeyri-real dərəcədə yüksək/aşağıdırsa (məs. 1 kq alma 45 AZN) ok=false;\n"
+            "- ad səhv yazılıbsa və ya kateqoriya yanlışdırsa düzəlt: fixName, fixCategory (yalnız bu siyahıdan: " + ", ".join(ALLOWED_CATEGORIES) + ").\n"
+            + listing + "\nYALNIZ JSON massivi: [{\"n\": 1, \"ok\": true, \"reason\": \"\", \"fixName\": \"\", \"fixCategory\": \"\"}]. Şübhə varsa ok=true yaz, yalnız əmin olduqda ok=false."
+        )
+        try:
+            res = extract_json_array(gemini_text(client, [prompt]))
+        except Exception as exc:
+            log.warning("  [Yekun yoxlama] partiya %d AI ilə yoxlanmadı: %s", i // BATCH + 1, str(exc)[:100])
+            continue
+        for r in res:
+            if not isinstance(r, dict) or not isinstance(r.get("n"), int) or not (1 <= r["n"] <= len(chunk)):
+                continue
+            c = chunk[r["n"] - 1]
+            if r.get("ok") is False:
+                c["_drop"] = str(r.get("reason") or "AI: məhsul deyil/qiymət səhvdir")[:80]
+                bad_ai += 1
+                continue
+            fn = clean_text(r.get("fixName"), 95)
+            if fn and fn.lower() != str(c["name"]).lower() and len(fn) >= 4:
+                c["name"] = fn
+                fixed += 1
+            fc = r.get("fixCategory")
+            if fc in ALLOWED_CATEGORIES and fc != c.get("category"):
+                c["category"] = fc
+                fixed += 1
+    final = []
+    for c in kept_list:
+        if c.get("_drop"):
+            removed_list.append((c, c["_drop"]))
+        else:
+            final.append(c)
+    for p, why in removed_list[:60]:
+        log.info("  [Yekun yoxlama] silindi: %s | %s | %s AZN — %s", p.get("market"), str(p.get("name"))[:50], p.get("price"), why)
+    STATS["audit_removed"], STATS["audit_fixed"] = len(removed_list), fixed
+    log.info("  [Yekun yoxlama] %d məhsuldan %d silindi (qayda: %d, AI: %d), %d düzəliş edildi", len(products), len(removed_list), len(removed_list) - bad_ai, bad_ai, fixed)
+    return final
+
+
 def build_products(raw_items: list[dict], prev_items: list[dict], image_cache: dict, today: str, client=None, catalogs: dict | None = None) -> tuple[list[dict], list[dict]]:
     """Təmizləyir, təkrarları birləşdirir, marketlər arası müqayisə qurur, tarixçə və şəkilləri yeniləyir."""
     # 1. Təmizlə və (məhsul, market) üzrə ən ucuz təklifi saxla
@@ -2876,6 +3043,7 @@ def main():
             catalogs[mk] = CatalogIndex(mk, items_)
             STATS["catalog_" + mk.lower()] = len(items_)
     products, drops = build_products(raw_items, prev_items, image_cache, today, client, catalogs)
+    products = audit_products(client, products)
     with_img = sum(1 for p in products if p.get("imageUrl"))
     multi = sum(1 for p in products if len(p["comparisons"]) > 1)
     log.info("Yekun məhsul: %d (şəkilli: %d, çox marketdə müqayisəli: %d, qiyməti düşən: %d)", len(products), with_img, multi, len(drops))
