@@ -11,7 +11,7 @@ log = logging.getLogger("wolt")
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 BAKU_TZ = timezone(timedelta(hours=4))
 SHARD = 1200          # bir Firestore sənədində məhsul sayı (1 MB limitinə uyğun)
-APP_MAX = int(os.environ.get("APP_MAX_ITEMS", "3600"))
+APP_MAX = int(os.environ.get("APP_MAX_ITEMS", "6000"))
 KEEP_DAYS = 45
 
 def fold(s):
@@ -123,7 +123,7 @@ def main():
         hist = history_series(it["rec"]["h"], today)
         recent_change = any(d >= (datetime.now(BAKU_TZ) - timedelta(days=14)).strftime("%Y-%m-%d") for d, _ in it["rec"]["h"][1:])
         pct = round((1 - it["price"] / it["oldPrice"]) * 100) if it["oldPrice"] and it["oldPrice"] > it["price"] else 0
-        score = pct + (30 if comps else 0) + (15 if recent_change else 0)
+        score = (1000 + pct if pct else 0) + (100 if recent_change else 0) + (50 if comps else 0)
         if not (pct or comps or recent_change):
             continue
         if not it["image"]:
@@ -136,6 +136,12 @@ def main():
             "aiMatch": "Wolt qiyməti", "_s": score,
         })
     out.sort(key=lambda x: -x["_s"])
+    shown = 0
+    for k, g in groups.items():
+        ms = {m["market"] for m in g}
+        if len(ms) > 1 and shown < 25:
+            shown += 1
+            log.info("  MÜQAYİSƏ %s → %s", k[:40], " | ".join(f"{m['market']}: {m['name'][:45]} {m['price']}" for m in g[:4]))
     out = out[:APP_MAX]
     for x in out: x.pop("_s", None)
     log.info("Tətbiqə: %d məhsul (endirimli %d, müqayisəli %d), qiymət düşən %d", len(out), sum(1 for x in out if x["oldPrice"]), sum(1 for x in out if x["comparisons"]), len(drops))
