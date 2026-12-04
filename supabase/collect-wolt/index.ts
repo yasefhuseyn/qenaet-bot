@@ -150,10 +150,11 @@ async function saveBatch(sb: SupabaseClient, market: string, v: { slug: string; 
     // 2a) barkod üzrə
     const bcs = Array.from(new Set(todo.map((i) => i.barcode).filter(Boolean))) as string[];
     const byBc = new Map<string, string>();
+    const bcInfo = new Map<string, any>();
     if (bcs.length) {
-      const r = await sb.from('products').select('id,barcode').in('barcode', bcs);
+      const r = await sb.from('products').select('id,barcode,name,unit_kind,unit_qty').in('barcode', bcs);
       if (r.error) throw r.error;
-      for (const p of r.data!) byBc.set(p.barcode, p.id);
+      for (const p of r.data!) { byBc.set(p.barcode, p.id); bcInfo.set(p.barcode, p); }
     }
     // 2b) dəqiq ad + ölçü açarı üzrə (barkodu ziddiyyətli olmamalıdır)
     const keys = Array.from(new Set(todo.filter((i) => i.tokens.length >= 1 && i.size).map((i) => i.key)));
@@ -164,16 +165,34 @@ async function saveBatch(sb: SupabaseClient, market: string, v: { slug: string; 
       for (const p of r.data!) if (!byKey.has(p.match_key)) byKey.set(p.match_key, { id: p.id, barcode: p.barcode });
     }
     const create: Item[] = [];
+    const sizeFlags: Record<string, unknown>[] = [];
     for (const i of todo) {
-      if (i.barcode && byBc.has(i.barcode)) { pidByExt.set(i.ext, byBc.get(i.barcode)!); method.set(i.ext, 'barcode'); continue; }
+      if (i.barcode && byBc.has(i.barcode)) {
+        pidByExt.set(i.ext, byBc.get(i.barcode)!); method.set(i.ext, 'barcode');
+        const p = bcInfo.get(i.barcode);
+        if (i.size && p && p.unit_qty && (p.unit_kind !== i.size.kind || Math.abs(Number(p.unit_qty) - i.size.qty) / Number(p.unit_qty) > 0.02))
+          sizeFlags.push({ entity: 'product', entity_key: p.id + '|size|' + market, proposed: { product_id: p.id, market_id: market, item_name: i.name, item_size: i.size.label, product_name: p.name },
+            reason: 'Eyni barkod, fərqli ölçü: "' + p.name + '" ↔ ' + market + ' "' + i.name + '"' });
+        continue;
+      }
       const k = i.size ? byKey.get(i.key) : undefined;
       if (k && (!k.barcode || !i.barcode || k.barcode === i.barcode)) { pidByExt.set(i.ext, k.id); method.set(i.ext, 'exact_key'); continue; }
       create.push(i);
     }
     // 2c) yeni məhsullar (eyni partiyada eyni barkod/açar bir dəfə)
-    if (create.length) {
+    // eyni partiyada eyni açarlı sətirlər bir məhsul olur
+    const firstByKey = new Map<string, Item>();
+    const dupOf = new Map<string, string>();
+    const uniqCreate: Item[] = [];
+    for (const i of create) {
+      const f = i.size ? firstByKey.get(i.key) : undefined;
+      if (f && (!f.barcode || !i.barcode || f.barcode === i.barcode)) { dupOf.set(i.ext, f.ext); continue; }
+      if (i.size) firstByKey.set(i.key, i);
+      uniqCreate.push(i);
+    }
+    if (uniqCreate.length) {
       const seenBc = new Set<string>();
-      const rows = create.map((i) => {
+      const rows = uniqCreate.map((i) => {
         const bc = i.barcode && !seenBc.has(i.barcode) ? (seenBc.add(i.barcode), i.barcode) : null;
         return {
           source_key: 'wolt:' + market + ':' + i.ext, name: i.name, size: i.size ? i.size.label : null, match_key: i.size ? i.key : null,
@@ -184,7 +203,14 @@ async function saveBatch(sb: SupabaseClient, market: string, v: { slug: string; 
       const r = await sb.from('products').upsert(rows, { onConflict: 'source_key' }).select('id,source_key');
       if (r.error) throw r.error;
       const bySk = new Map(r.data!.map((p) => [p.source_key, p.id]));
-      for (const i of create) { const id = bySk.get('wolt:' + market + ':' + i.ext); if (id) { pidByExt.set(i.ext, id); method.set(i.ext, 'new'); } }
+      for (const i of uniqCreate) { const id = bySk.get('wolt:' + market + ':' + i.ext); if (id) { pidByExt.set(i.ext, id); method.set(i.ext, 'new'); } }
+      for (const [ext, first] of dupOf) { const id = pidByExt.get(first); if (id) { pidByExt.set(ext, id); method.set(ext, 'exact_key'); } }
+    }
+    if (sizeFlags.length) {
+      const dup = await sb.from('pending_changes').select('entity_key').in('entity_key', sizeFlags.map((p) => p.entity_key as string));
+      const have = new Set((dup.data || []).map((d) => d.entity_key));
+      const fresh = sizeFlags.filter((p) => !have.has(p.entity_key as string));
+      if (fresh.length) await sb.from('pending_changes').insert(fresh);
     }
     // market_items -> product bağlantısı
     const links = todo.filter((i) => pidByExt.has(i.ext)).map((i) => ({
