@@ -16,7 +16,8 @@ def norm(s):
 def oba_search(q):
     r = requests.get("https://oba.az/en/products/", params={"search": q}, headers=w.UA, timeout=30)
     t = strip(r.text)
-    return [(m.group(1).strip(" |"), float(m.group(2).replace(",", "."))) for m in re.finditer(r"([A-Za-zƏəÖöÜüÇçŞşĞğİı0-9 ,.%\-/()']{6,90}?)\s*\|(?: \|)* (?:Confectionery|Dried foods|Drinks|Dairy products|Cleaning|Bakery and bread|Fruits and vegetables|Frozen and fresh meat|Tobacco products|[A-Za-z ]{4,30})(?: \|)+.*?(\d+,\d{2}) \|(?: \|)* ₼", t)]
+    pat = re.compile(r"\|\s*([^|]{6,100}?)\s*\|(?:\s*\|)*\s*[A-Za-z ]{4,30}?\s*\|(?:\s*\|)*\s*50 ml.{0,80}?(\d+,\d{2})\s*\|(?:\s*\|)*\s*₼", re.S)
+    return [(m.group(1).strip(), float(m.group(2).replace(",", "."))) for m in pat.finditer(t)]
 random.seed(7)
 sample = random.sample([i for i in items if len(i["name"]) > 12], 25)
 ok = diff = miss = 0
