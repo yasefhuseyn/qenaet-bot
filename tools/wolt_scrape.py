@@ -3,8 +3,7 @@ import requests, json, time, re, sys, unicodedata
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", "Accept-Language": "az"}
 B = "https://consumer-api.wolt.com"
 BAKU = (40.4093, 49.8671)
-BRANDS = {"Bravo": ("bravo",), "Araz": ("araz supermarket", "araz market"), "OBA": ("oba market", "oba "), "Bazarstore": ("bazarstore", "bazar store"),
-          "Tamstore": ("tamstore",), "Neptun": ("neptun",), "Bolmart": ("bolmart",), "Grandmart": ("grandmart", "grand mart")}
+BRAND_PAGES = {"Bravo": "bravo-supermarket", "Araz": "araz-supermarkets", "OBA": "oba-market", "Bazarstore": "bazar-store", "Neptun": "neptun"}
 
 def jget(url, params=None, tries=4):
     for t in range(tries):
@@ -20,20 +19,17 @@ def jget(url, params=None, tries=4):
     return None
 
 def find_venues():
-    d = jget(f"{B}/v1/pages/restaurants", {"lat": BAKU[0], "lon": BAKU[1]}) or {}
     found = {}
-    def walk(o):
-        if isinstance(o, dict):
-            v = o.get("venue")
-            if isinstance(v, dict) and v.get("slug"):
-                nm = (v.get("name") or "").lower()
-                for brand, keys in BRANDS.items():
-                    if any(nm.startswith(k) for k in keys):
-                        found.setdefault(brand, {})[v["slug"]] = v.get("name")
-            for x in o.values(): walk(x)
-        elif isinstance(o, list):
-            for x in o: walk(x)
-    walk(d)
+    for brand, bp in BRAND_PAGES.items():
+        try:
+            r = requests.get(f"https://wolt.com/az/aze/baku/brand/{bp}", headers=UA, timeout=40)
+            sl = []
+            for x in re.findall(r"/venue/([a-z0-9\-]+)", r.text):
+                if x not in sl: sl.append(x)
+            found[brand] = {x: x for x in sl}
+        except Exception as e:
+            print("ERR", brand, e)
+        time.sleep(1)
     return found
 
 def scrape_venue(slug, limit_cats=None):
