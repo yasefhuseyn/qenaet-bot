@@ -1,30 +1,35 @@
-import requests, re, json, html
-UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", "Accept-Language": "az,en;q=0.8"}
-def get(u, **k):
-    try:
-        return requests.get(u, headers=UA, timeout=30, **k)
-    except Exception as e:
-        print("ERR", u, e); return None
-# 1) Wolt API assortment (slug-based)
-for slug in ["bravo-supermarket-globus-centre", "bazarstore-khirdalan"]:
-    r = get(f"https://consumer-api.wolt.com/consumer-api/consumer-assortment/v1/venues/slug/{slug}/assortment")
-    print("API", slug, r.status_code if r else None, (r.text[:300].replace("\n"," ") if r else ""))
-    r = get(f"https://consumer-api.wolt.com/v4/venues/slug/{slug}")
-    print("V4", slug, r.status_code if r else None, (r.text[:200].replace("\n"," ") if r else ""))
-# 2) venue HTML page
-r = get("https://wolt.com/en/aze/khirdalan/venue/bazarstore-khirdalan")
-t = r.text
-print("HTML", r.status_code, len(t))
-print("NEXT", "__NEXT_DATA__" in t, "ldjson", t.count("application/ld+json"), "itemid", len(re.findall(r"itemid=", t)))
-links = re.findall(r'href="(/en/aze/khirdalan/venue/bazarstore-khirdalan/[^"]+)"', t)
-print("LINKS", len(links), links[:5])
-m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', t, re.S)
-if m:
-    d = json.loads(m.group(1)); print("NEXTKEYS", list(d.get("props", {}).get("pageProps", {}).keys())[:15])
-    s = json.dumps(d)
-    print("NEXT_len", len(s), "has_baseprice", "baseprice" in s.lower(), "original_price", "original_price" in s)
-print(re.sub(r"\s+", " ", t[t.find("All items"):][:1200]))
-# 3) OBA site search for validation
-for q in ["lays", "süd"]:
-    r = get(f"https://oba.az/en/products/?search={q}")
-    print("OBA", q, r.status_code if r else None, len(r.text) if r else 0)
+import requests, json
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", "Accept-Language": "az"}
+B = "https://consumer-api.wolt.com"
+def j(u):
+    r = requests.get(u, headers=UA, timeout=40)
+    print("GET", u[-90:], r.status_code, len(r.text))
+    return r.json() if r.status_code == 200 else {}
+slug = "bazarstore-khirdalan"
+a = j(f"{B}/consumer-api/consumer-assortment/v1/venues/slug/{slug}/assortment")
+print("KEYS", list(a.keys()))
+cats = a.get("categories") or []
+print("NCATS", len(cats), "ITEMS_top", len(a.get("items") or []))
+for c in cats[:3]: print("CAT", json.dumps(c, ensure_ascii=False)[:300])
+its = a.get("items") or []
+for it in its[:2]: print("ITEM", json.dumps(it, ensure_ascii=False)[:900])
+if cats:
+    cs = cats[0].get("slug") or cats[0].get("id")
+    c1 = j(f"{B}/consumer-api/consumer-assortment/v1/venues/slug/{slug}/assortment/categories/slug/{cs}")
+    print("C1KEYS", list(c1.keys()))
+    for it in (c1.get("items") or [])[:2]: print("C1ITEM", json.dumps(it, ensure_ascii=False)[:900])
+# venue discovery for Baku
+d = j(f"{B}/v1/pages/restaurants?lat=40.4093&lon=49.8671")
+names = []
+def walk(o):
+    if isinstance(o, dict):
+        if o.get("venue") and isinstance(o["venue"], dict) and o["venue"].get("slug"): names.append((o["venue"].get("name"), o["venue"]["slug"]))
+        for v in o.values(): walk(v)
+    elif isinstance(o, list):
+        for v in o: walk(v)
+walk(d)
+seen = set()
+for n, s in names:
+    if s not in seen and any(k in (n or "").lower() for k in ("bravo", "araz", "oba", "bazar", "tam", "neptun", "bolmart", "grand", "rahat", "al market")):
+        seen.add(s); print("VENUE", n, s)
+print("NVENUES", len(set(s for _, s in names)))
