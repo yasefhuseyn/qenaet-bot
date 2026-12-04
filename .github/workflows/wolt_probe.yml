@@ -1,8 +1,0 @@
-name: wolt-probe
-on: workflow_dispatch
-jobs:
-  p:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python tools/wolt_check.py
